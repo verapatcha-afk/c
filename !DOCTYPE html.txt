@@ -1,0 +1,1041 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>เกม AR เรียงประโยคภาษาไทย ป.2</title>
+    
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- MediaPipe Libraries -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <!-- Google Fonts - Prompt -->
+    <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;600;700;800&display=swap" rel="stylesheet">
+
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            font-family: 'Prompt', sans-serif;
+            background-color: #020617;
+        }
+        .input_video {
+            display: none;
+        }
+        .mirror-canvas {
+            transform: scaleX(-1);
+        }
+        .neon-glow-hud {
+            box-shadow: 0 0 15px rgba(6, 182, 212, 0.4);
+            border: 1px solid rgba(6, 182, 212, 0.3);
+        }
+    </style>
+</head>
+<body class="relative w-screen h-screen select-none text-white">
+
+    <!-- วิดีโอต้นทางจากเว็บแคม (ซ่อนไว้เบื้องหลัง) -->
+    <video class="input_video" playsinline></video>
+    
+    <!-- 1. แคนวาสส่วนล่าง: แรนเดอร์กล้องแบบกลับซ้ายขวา เต็มหน้าจอ -->
+    <canvas id="cameraCanvas" class="absolute inset-0 w-full h-full object-cover mirror-canvas"></canvas>
+    
+    <!-- 2. แคนวาสส่วนบน: แรนเดอร์หน้าจอเกม ตัวหนังสือไม่กลับด้าน เต็มหน้าจอ -->
+    <canvas id="gameCanvas" class="absolute inset-0 w-full h-full object-cover pointer-events-auto z-10"></canvas>
+
+    <!-- 3. แผงควบคุม HUD ด้านบน (ลอยเด่นแบบกระจกหรูหราเหนือแคนวาส) -->
+    <div class="absolute top-4 left-4 right-4 z-20 flex items-center justify-between pointer-events-none">
+        
+        <!-- ฝั่งซ้าย: แสดงคะแนนและเวลา -->
+        <div class="flex items-center gap-3 pointer-events-auto">
+            <!-- เวลา (นับถอยหลัง 3 นาที) -->
+            <div class="bg-slate-950/85 text-cyan-400 neon-glow-hud backdrop-blur-md px-4 py-2 rounded-xl font-bold flex items-center gap-2 text-sm md:text-base">
+                <span class="text-xs md:text-sm text-slate-400">⏱️ เวลา:</span>
+                <span id="timerValue" class="text-white font-mono text-xl md:text-2xl">3:00</span>
+            </div>
+            <!-- คะแนนสะสม -->
+            <div class="bg-slate-950/85 text-emerald-400 neon-glow-hud backdrop-blur-md px-4 py-2 rounded-xl font-bold flex items-center gap-2 text-sm md:text-base">
+                <span class="text-xs md:text-sm text-slate-400">🏆 คะแนน:</span>
+                <span id="scoreValue" class="text-white text-xl md:text-2xl font-black">0</span>
+            </div>
+        </div>
+
+        <!-- ฝั่งขวา: สวิตช์ปิดเสียงและสถานะเชื่อมต่อเว็บแคม -->
+        <div class="flex items-center gap-2 pointer-events-auto">
+            <button id="btn-sound" class="bg-slate-950/85 hover:bg-slate-900 text-slate-300 px-4 py-2 rounded-xl text-xs md:text-sm font-semibold transition-all flex items-center gap-1.5 border border-slate-800/80 backdrop-blur-md">
+                🔇 เปิดเสียง
+            </button>
+            <div id="hand-status" class="bg-slate-950/85 text-amber-400 px-3 py-2 rounded-xl border border-slate-800/80 backdrop-blur-md text-xs font-semibold hidden md:block">
+                ⚠️ ค้นหาผู้เล่น...
+            </div>
+        </div>
+    </div>
+
+    <!-- หน้าจอแจงภารกิจเริ่มต้นขณะดาวน์โหลด AI -->
+    <div id="loading" class="absolute inset-0 flex flex-col items-center justify-center text-white bg-slate-950/95 z-40 p-6 text-center">
+        <div class="animate-spin rounded-full h-14 w-14 border-b-4 border-cyan-400 mb-4"></div>
+        <p class="text-xl font-bold">กำลังเชื่อมต่อระบบตรวจจับกล้อง AR...</p>
+        <p class="text-sm text-slate-400 mt-2">โปรดกดยอมรับอนุญาตเปิดสิทธิ์ใช้งานกล้องเว็บแคมเพื่อเริ่มความสนุก</p>
+    </div>
+
+    <!-- หน้าต่างสรุปผลคะแนนเมื่อครบ 3 นาที -->
+    <div id="game-over-modal" class="fixed inset-0 bg-slate-950/90 backdrop-blur-md flex items-center justify-center z-50 p-4 hidden">
+        <div class="bg-slate-900 border-2 border-cyan-500 rounded-3xl max-w-md w-full p-8 text-center shadow-2xl relative">
+            <div class="text-7xl mb-4">🏆</div>
+            <h2 class="text-3xl font-extrabold text-cyan-400 mb-2">หมดเวลาแล้ว!</h2>
+            <p class="text-slate-300 text-sm mb-6">คุณช่วยจัดระเบียบและเรียงประโยคภาษาไทยได้ถูกต้องสุดยอด!</p>
+            
+            <div class="bg-slate-950/80 rounded-2xl p-5 border border-slate-800 mb-6">
+                <div class="text-sm text-slate-400 mb-1">คะแนนรวมที่ทำได้</div>
+                <div class="text-6xl font-black text-yellow-400 mb-3"><span id="final-score">0</span> คะแนน</div>
+                <div class="text-xs text-slate-500">คะแนนสูงสุดในเครื่อง: <span id="high-score-value">0</span></div>
+            </div>
+
+            <button id="btn-restart" class="w-full bg-cyan-500 hover:bg-cyan-400 active:scale-95 text-slate-950 font-bold py-3.5 px-6 rounded-full text-lg shadow-lg shadow-cyan-500/20 transition-all">
+                เริ่มทำภารกิจใหม่อีกครั้ง 🔄
+            </button>
+        </div>
+    </div>
+
+    <script>
+        // --- 1. การตั้งค่าระบบเสียง Web Audio API ---
+        let audioCtx = null;
+        let isSoundEnabled = false;
+
+        function initAudio() {
+            if (!audioCtx) {
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            }
+        }
+
+        function playSound(type) {
+            if (!isSoundEnabled || !audioCtx) return;
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+
+            if (type === 'grab') {
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(261.63, audioCtx.currentTime); // C4
+                osc.frequency.exponentialRampToValueAtTime(392.00, audioCtx.currentTime + 0.08); // G4
+                gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+                osc.start(); osc.stop(audioCtx.currentTime + 0.1);
+            } else if (type === 'release') {
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(392.00, audioCtx.currentTime); // G4
+                osc.frequency.exponentialRampToValueAtTime(329.63, audioCtx.currentTime + 0.08); // E4
+                gain.gain.setValueAtTime(0.08, audioCtx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+                osc.start(); osc.stop(audioCtx.currentTime + 0.1);
+            } else if (type === 'correct-word') {
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(523.25, audioCtx.currentTime); // C5
+                osc.frequency.setValueAtTime(659.25, audioCtx.currentTime + 0.1); // E5
+                gain.gain.setValueAtTime(0.12, audioCtx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3);
+                osc.start(); osc.stop(audioCtx.currentTime + 0.3);
+            } else if (type === 'incorrect') {
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(180, audioCtx.currentTime);
+                osc.frequency.linearRampToValueAtTime(100, audioCtx.currentTime + 0.25);
+                gain.gain.setValueAtTime(0.12, audioCtx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3);
+                osc.start(); osc.stop(audioCtx.currentTime + 0.3);
+            } else if (type === 'success') {
+                const notes = [261.63, 329.63, 392.00, 523.25, 659.25]; // C major
+                notes.forEach((freq, idx) => {
+                    const o = audioCtx.createOscillator();
+                    const g = audioCtx.createGain();
+                    o.connect(g); g.connect(audioCtx.destination);
+                    o.type = 'sine';
+                    o.frequency.setValueAtTime(freq, audioCtx.currentTime + (idx * 0.1));
+                    g.gain.setValueAtTime(0.12, audioCtx.currentTime + (idx * 0.1));
+                    g.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + (idx * 0.1) + 0.4);
+                    o.start(audioCtx.currentTime + (idx * 0.1));
+                    o.stop(audioCtx.currentTime + (idx * 0.1) + 0.4);
+                });
+            }
+        }
+
+        const btnSound = document.getElementById('btn-sound');
+        btnSound.addEventListener('click', () => {
+            initAudio();
+            isSoundEnabled = !isSoundEnabled;
+            if (isSoundEnabled) {
+                btnSound.innerText = "🔊 เสียงเปิด";
+                btnSound.className = "bg-cyan-500 hover:bg-cyan-400 text-slate-950 px-4 py-2 rounded-xl text-xs md:text-sm font-semibold transition-all flex items-center gap-1 border border-cyan-400 shadow-md shadow-cyan-500/20";
+                playSound('correct-word');
+            } else {
+                btnSound.innerText = "🔇 เสียงปิด";
+                btnSound.className = "bg-slate-950/85 hover:bg-slate-900 text-slate-300 px-4 py-2 rounded-xl text-xs md:text-sm font-semibold transition-all flex items-center gap-1 border border-slate-800/80 backdrop-blur-md";
+            }
+        });
+
+
+        // --- 2. ฐานข้อมูลประโยควิชาภาษาไทย ป.2 ---
+        const sentenceBank = [
+            {
+                words: ["น้อง", "ดื่ม", "นม", "จืด"],
+                correctOrder: ["น้อง", "ดื่ม", "นม", "จืด"],
+                hint: "บอกพฤติกรรมรักสุขภาพของน้อง"
+            },
+            {
+                words: ["คุณแม่", "ไป", "ซื้อ", "ผลไม้"],
+                correctOrder: ["คุณแม่", "ไป", "ซื้อ", "ผลไม้"],
+                hint: "คุณแม่ชอบซื้อของกินเพื่อครอบครัว"
+            },
+            {
+                words: ["แมว", "ไล่", "จับ", "หนู"],
+                correctOrder: ["แมว", "ไล่", "จับ", "หนู"],
+                hint: "สัตว์คู่ปรับตลอดกาล"
+            },
+            {
+                words: ["พ่อ", "ปลูก", "ต้นไม้", "ใน", "สวน"],
+                correctOrder: ["พ่อ", "ปลูก", "ต้นไม้", "ใน", "สวน"],
+                hint: "กิจกรรมวันหยุดของพ่อ"
+            },
+            {
+                words: ["พวกเรา", "ช่วยกัน", "ทำความสะอาด", "ห้องเรียน"],
+                correctOrder: ["พวกเรา", "ช่วยกัน", "ทำความสะอาด", "ห้องเรียน"],
+                hint: "สร้างสามัคคีในห้องเรียนของเรา"
+            },
+            {
+                words: ["กระต่าย", "วิ่ง", "แข่ง", "กับ", "เต่า"],
+                correctOrder: ["กระต่าย", "วิ่ง", "แข่ง", "กับ", "เต่า"],
+                hint: "นิทานอีสปชื่อดัง"
+            }
+        ];
+
+
+        // --- 3. ตัวแปรและสภาพแวดล้อมทางเทคนิค (Dynamic Screen Dimensions) ---
+        const videoElement = document.getElementsByClassName('input_video')[0];
+        const cameraCanvas = document.getElementById('cameraCanvas');
+        const cameraCtx = cameraCanvas.getContext('2d');
+        const gameCanvas = document.getElementById('gameCanvas');
+        const gameCtx = gameCanvas.getContext('2d');
+
+        const scoreElement = document.getElementById('scoreValue');
+        const timerElement = document.getElementById('timerValue');
+        const loadingText = document.getElementById('loading');
+        const handStatusText = document.getElementById('hand-status');
+
+        // ขนาดพิกัดจริงที่จะแมปตามขนาดหน้าต่างเบราวเซอร์แบบเรียลไทม์
+        let GAME_WIDTH = window.innerWidth;
+        let GAME_HEIGHT = window.innerHeight;
+
+        function resizeCanvas() {
+            GAME_WIDTH = window.innerWidth;
+            GAME_HEIGHT = window.innerHeight;
+            
+            cameraCanvas.width = GAME_WIDTH;
+            cameraCanvas.height = GAME_HEIGHT;
+            gameCanvas.width = GAME_WIDTH;
+            gameCanvas.height = GAME_HEIGHT;
+
+            // ปรับจุดสล๊อตรองรับฟลูสกรีนเมื่อเปลี่ยนแนวหน้าจออุปกรณ์พกพา
+            repositionElements();
+        }
+        window.addEventListener('resize', resizeCanvas);
+
+        let gameState = 'start'; // 'start', 'playing', 'level_complete', 'gameover'
+        let score = 0;
+        let timeLeft = 180; // จำกัดเวลาไว้ที่ 3 นาที (180 วินาที)
+        let timerInterval = null;
+        let currentSentenceIndex = 0;
+
+        let floatingWords = []; // คำศัพท์ลอยฟ้า
+        let targetSlots = []; // ช่องสล็อตประโยคด้านล่าง
+        let heldWord = null;
+        let particles = [];
+        let isIncorrectAlert = false;
+
+        let mouseX = 0, mouseY = 0, isMouseDown = false;
+        let lastHandActiveTime = 0;
+
+        // วงชาร์จพลังเริ่มเกมอยู่กึ่งกลางด้านล่างหน้าจอเต็มสัดส่วน
+        const arStartZone = {
+            x: GAME_WIDTH / 2,
+            y: GAME_HEIGHT - 130,
+            radius: 55,
+            fillPct: 0
+        };
+
+
+        // --- 4. ฟังก์ชันจัดการประโยคและจัดตำแหน่งวัตถุบนแคนวาส ---
+        
+        function initSentenceLevel() {
+            const currentData = sentenceBank[currentSentenceIndex];
+            floatingWords = [];
+            targetSlots = [];
+            heldWord = null;
+            isIncorrectAlert = false;
+
+            const wordCount = currentData.words.length;
+            
+            // ขนาดฟองสบู่คำศัพท์ขนาดกว้างกำลังดีสำหรับเล่นเต็มจอ (65px)
+            const bubbleRadius = 65;
+            const totalSlotWidth = wordCount * (bubbleRadius * 2) + (wordCount - 1) * 35;
+            const startX = (GAME_WIDTH - totalSlotWidth) / 2 + bubbleRadius;
+
+            // 1. วางสล็อตเป้าหมายไว้ส่วนล่าง
+            for (let i = 0; i < wordCount; i++) {
+                targetSlots.push({
+                    id: i,
+                    x: startX + i * (bubbleRadius * 2 + 35),
+                    y: GAME_HEIGHT - 130,
+                    width: bubbleRadius * 2,
+                    height: bubbleRadius * 2,
+                    radius: bubbleRadius,
+                    expectedText: currentData.correctOrder[i],
+                    placedWord: null
+                });
+            }
+
+            // 2. สุ่มสร้างฟองสบู่ลอยฟ้าช่วงครึ่งบนของหน้าจอหลัก
+            const shuffledWords = [...currentData.words].sort(() => Math.random() - 0.5);
+            shuffledWords.forEach((wordText, idx) => {
+                floatingWords.push({
+                    id: idx,
+                    text: wordText,
+                    x: 180 + idx * ((GAME_WIDTH - 360) / (wordCount - 1 || 1)),
+                    y: 200 + (Math.random() - 0.5) * 60,
+                    radius: bubbleRadius,
+                    vx: (Math.random() - 0.5) * 1.8,
+                    vy: (Math.random() - 0.5) * 1.0,
+                    held: false
+                });
+            });
+        }
+
+        // คอนโทรลเมื่อเปลี่ยนพิกัดหน้าจอกะทันหัน
+        function repositionElements() {
+            arStartZone.x = GAME_WIDTH / 2;
+            arStartZone.y = GAME_HEIGHT - 130;
+
+            if (!targetSlots || targetSlots.length === 0) return;
+            const currentData = sentenceBank[currentSentenceIndex];
+            const wordCount = currentData.words.length;
+            const bubbleRadius = 65;
+            const totalSlotWidth = wordCount * (bubbleRadius * 2) + (wordCount - 1) * 35;
+            const startX = (GAME_WIDTH - totalSlotWidth) / 2 + bubbleRadius;
+
+            targetSlots.forEach((slot, i) => {
+                slot.x = startX + i * (bubbleRadius * 2 + 35);
+                slot.y = GAME_HEIGHT - 130;
+                slot.radius = bubbleRadius;
+                slot.width = bubbleRadius * 2;
+                slot.height = bubbleRadius * 2;
+
+                if (slot.placedWord) {
+                    slot.placedWord.x = slot.x;
+                    slot.placedWord.y = slot.y;
+                }
+            });
+
+            floatingWords.forEach(w => {
+                const isInSlot = targetSlots.some(s => s.placedWord === w);
+                if (!isInSlot && !w.held) {
+                    w.x = Math.max(w.radius + 30, Math.min(GAME_WIDTH - 30 - w.radius, w.x));
+                    w.y = Math.max(w.radius + 150, Math.min(GAME_HEIGHT - 240 - w.radius, w.y));
+                }
+            });
+        }
+
+        function updatePhysics() {
+            floatingWords.forEach(w => {
+                if (w.held) return;
+
+                const isInSlot = targetSlots.some(s => s.placedWord === w);
+                if (isInSlot) {
+                    w.vx = 0;
+                    w.vy = 0;
+                    return;
+                }
+
+                w.x += w.vx;
+                w.y += w.vy;
+
+                // ชนขอบเวทีกระเด็นสะท้อนกลับ (หลบเลี่ยงไม่ให้พ่นทับ HUD ด้านบน และ แผงสล๊อตล่าง)
+                if (w.x - w.radius < 30 || w.x + w.radius > GAME_WIDTH - 30) {
+                    w.vx *= -1;
+                    w.x = Math.max(w.radius + 30, Math.min(GAME_WIDTH - 30 - w.radius, w.x));
+                }
+                if (w.y - w.radius < 150 || w.y + w.radius > GAME_HEIGHT - 230) {
+                    w.vy *= -1;
+                    w.y = Math.max(w.radius + 150, Math.min(GAME_HEIGHT - 230 - w.radius, w.y));
+                }
+            });
+
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const p = particles[i];
+                p.x += p.vx;
+                p.y += p.vy;
+                p.alpha -= p.decay;
+                if (p.alpha <= 0) {
+                    particles.splice(i, 1);
+                }
+            }
+        }
+
+        function releaseWordFromSlot(word) {
+            targetSlots.forEach(slot => {
+                if (slot.placedWord === word) {
+                    slot.placedWord = null;
+                }
+            });
+        }
+
+
+        // --- 5. วาดกราฟิกองค์ประกอบลงบน Game Canvas ---
+        
+        function drawGameCanvas(handPointer) {
+            gameCtx.clearRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+
+            if (gameState === 'start') {
+                drawStartScreen(handPointer);
+                return;
+            }
+
+            // --- 5.1 วาดคำใบ้โจทย์ในลักษณะหรูหรากึ่งกลางบนถัดจากแถบ HUD ---
+            gameCtx.save();
+            gameCtx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+            gameCtx.strokeStyle = '#eab308';
+            gameCtx.lineWidth = 3;
+            
+            const panelW = Math.min(580, GAME_WIDTH - 40);
+            const panelH = 75;
+            const panelX = (GAME_WIDTH - panelW) / 2;
+            const panelY = 95; // ถอยหลังมาหลบแผงคะแนนเวลา
+            
+            gameCtx.beginPath();
+            gameCtx.roundRect(panelX, panelY, panelW, panelH, 16);
+            gameCtx.fill();
+            gameCtx.stroke();
+
+            gameCtx.fillStyle = '#facc15';
+            gameCtx.font = 'bold 15px "Prompt", sans-serif';
+            gameCtx.textAlign = 'center';
+            gameCtx.fillText("โจทย์ภารกิจเรียงประโยคให้ได้ใจความสมบูรณ์", GAME_WIDTH / 2, panelY + 26);
+
+            gameCtx.fillStyle = '#ffffff';
+            gameCtx.font = 'bold 20px "Prompt", sans-serif';
+            gameCtx.fillText(`"${sentenceBank[currentSentenceIndex].hint}"`, GAME_WIDTH / 2, panelY + 54);
+            gameCtx.restore();
+
+
+            // --- 5.2 วาดช่องสล็อตเป้าหมายด้านล่าง ---
+            targetSlots.forEach((slot, index) => {
+                gameCtx.save();
+                
+                let strokeColor = '#06b6d4';
+                let fillColor = 'rgba(15, 23, 42, 0.8)';
+                
+                if (isIncorrectAlert) {
+                    const isCorrect = slot.placedWord && slot.placedWord.text === slot.expectedText;
+                    if (!isCorrect) {
+                        strokeColor = '#ef4444';
+                        fillColor = 'rgba(239, 68, 68, 0.15)';
+                    } else {
+                        strokeColor = '#10b981';
+                        fillColor = 'rgba(16, 185, 129, 0.15)';
+                    }
+                } else if (slot.placedWord) {
+                    strokeColor = '#eab308';
+                    fillColor = 'rgba(30, 41, 59, 0.6)';
+                }
+
+                gameCtx.strokeStyle = strokeColor;
+                gameCtx.fillStyle = fillColor;
+                gameCtx.lineWidth = 3;
+                
+                gameCtx.setLineDash([6, 6]);
+                gameCtx.beginPath();
+                gameCtx.arc(slot.x, slot.y, slot.radius, 0, 2 * Math.PI);
+                gameCtx.fill();
+                gameCtx.stroke();
+                
+                gameCtx.setLineDash([]);
+                
+                if (!slot.placedWord) {
+                    gameCtx.fillStyle = '#0891b2';
+                    gameCtx.font = 'bold 26px "Prompt", sans-serif';
+                    gameCtx.textAlign = 'center';
+                    gameCtx.textBaseline = 'middle';
+                    gameCtx.fillText(`${index + 1}`, slot.x, slot.y);
+                }
+                
+                gameCtx.restore();
+            });
+
+
+            // --- 5.3 วาดฟองสบู่กลมทึบสีขาวขอบหนาสูง (คมชัดและอ่านง่าย 100%) ---
+            floatingWords.forEach(w => {
+                gameCtx.save();
+
+                gameCtx.shadowColor = 'rgba(0, 0, 0, 0.4)';
+                gameCtx.shadowBlur = w.held ? 20 : 8;
+                gameCtx.shadowOffsetX = w.held ? 6 : 2;
+                gameCtx.shadowOffsetY = w.held ? 6 : 2;
+
+                const bubbleGrad = gameCtx.createRadialGradient(
+                    w.x - 14, w.y - 14, 5,
+                    w.x, w.y, w.radius
+                );
+                bubbleGrad.addColorStop(0, '#ffffff');
+                bubbleGrad.addColorStop(0.85, '#f8fafc');
+                bubbleGrad.addColorStop(1, '#cbd5e1');
+
+                gameCtx.fillStyle = bubbleGrad;
+                gameCtx.beginPath();
+                gameCtx.arc(w.x, w.y, w.radius, 0, 2 * Math.PI);
+                gameCtx.fill();
+
+                gameCtx.shadowColor = 'transparent';
+
+                if (w.held) {
+                    gameCtx.strokeStyle = '#eab308';
+                    gameCtx.lineWidth = 6;
+                } else {
+                    gameCtx.strokeStyle = '#1e3a8a';
+                    gameCtx.lineWidth = 4;
+                }
+                gameCtx.stroke();
+
+                gameCtx.beginPath();
+                gameCtx.arc(w.x - 18, w.y - 18, 14, 0, 2 * Math.PI);
+                gameCtx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+                gameCtx.fill();
+
+                // ตัวหนังสือน้ำเงินเข้มลึก ตัวอักษรขนาดใหญ่มากพิจารณาง่าย
+                gameCtx.fillStyle = '#0f172a';
+                gameCtx.font = 'bold 28px "Prompt", sans-serif';
+                gameCtx.textAlign = 'center';
+                gameCtx.textBaseline = 'middle';
+                gameCtx.fillText(w.text, w.x, w.y);
+
+                gameCtx.restore();
+            });
+
+
+            // --- 5.4 ป้ายเตือนเรียงผิดประโยคจะแสดงลอยตรงกลางขอบจอแคนวาสล่าง ---
+            if (isIncorrectAlert) {
+                gameCtx.save();
+                gameCtx.fillStyle = '#f87171';
+                gameCtx.font = 'bold 18px "Prompt", sans-serif';
+                gameCtx.textAlign = 'center';
+                gameCtx.fillText("❌ ยังเรียงไม่ถูกต้อง! ลองกำมือสลับสับเปลี่ยนตำแหน่งคำการ์ดสีแดงใหม่อีกครั้งนะ", GAME_WIDTH / 2, GAME_HEIGHT - 225);
+                gameCtx.restore();
+            }
+
+
+            // --- 5.5 วาดสะเก็ดเอฟเฟกต์ ---
+            particles.forEach(p => {
+                gameCtx.save();
+                gameCtx.globalAlpha = p.alpha;
+                gameCtx.fillStyle = p.color;
+                gameCtx.beginPath();
+                gameCtx.arc(p.x, p.y, p.radius, 0, 2 * Math.PI);
+                gameCtx.fill();
+                gameCtx.restore();
+            });
+
+
+            // --- 5.6 วาดเป้าชี้ประมวลผล ---
+            if (handPointer) {
+                drawHandCursor(handPointer.x, handPointer.y, handPointer.isGrabbing);
+            } else if (Date.now() - lastHandActiveTime > 1500 && isMouseDown) {
+                drawHandCursor(mouseX, mouseY, isMouseDown);
+            }
+        }
+
+
+        function drawHandCursor(x, y, isGrabbing) {
+            gameCtx.save();
+            gameCtx.beginPath();
+            gameCtx.arc(x, y, 22, 0, 2 * Math.PI);
+            gameCtx.strokeStyle = isGrabbing ? '#fbbf24' : '#22d3ee';
+            gameCtx.lineWidth = 4;
+            gameCtx.stroke();
+
+            gameCtx.beginPath();
+            gameCtx.arc(x, y, isGrabbing ? 6 : 10, 0, 2 * Math.PI);
+            gameCtx.fillStyle = isGrabbing ? '#fbbf24' : 'rgba(34, 211, 238, 0.5)';
+            gameCtx.fill();
+
+            gameCtx.fillStyle = isGrabbing ? '#f59e0b' : '#06b6d4';
+            gameCtx.font = 'bold 13px "Prompt", sans-serif';
+            gameCtx.textAlign = 'center';
+            gameCtx.fillText(
+                isGrabbing ? "✊ กำมือ (จับ)" : "🖐️ แบมือ (ปล่อย)", 
+                x, 
+                y - 34
+            );
+
+            gameCtx.restore();
+        }
+
+
+        // --- 5.7 วาดหน้าจอเริ่มต้น (Start Screen - มีวงกลมสีเขียวติดตามพิกัดมือเพื่อเล็งจุดชาร์จเริ่มเกม) ---
+        function drawStartScreen(handPointer) {
+            gameCtx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+            gameCtx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+
+            gameCtx.save();
+            
+            const boxW = Math.min(640, GAME_WIDTH - 40);
+            const boxH = 200;
+            const boxX = (GAME_WIDTH - boxW) / 2;
+            const boxY = GAME_HEIGHT / 2 - 180;
+
+            gameCtx.fillStyle = 'rgba(30, 41, 59, 0.95)';
+            gameCtx.strokeStyle = '#eab308';
+            gameCtx.lineWidth = 3;
+            gameCtx.shadowColor = 'rgba(234, 179, 8, 0.3)';
+            gameCtx.shadowBlur = 15;
+            
+            gameCtx.beginPath();
+            gameCtx.roundRect(boxX, boxY, boxW, boxH, 24);
+            gameCtx.fill();
+            gameCtx.stroke();
+            gameCtx.shadowBlur = 0;
+
+            gameCtx.fillStyle = '#facc15';
+            gameCtx.font = 'bold 30px "Prompt", sans-serif';
+            gameCtx.textAlign = 'center';
+            gameCtx.fillText("ภารกิจเรียงประโยค ป.2 แสนสนุก", GAME_WIDTH / 2, boxY + 55);
+
+            gameCtx.fillStyle = '#ffffff';
+            gameCtx.font = 'bold 18px "Prompt", sans-serif';
+            gameCtx.fillText("ภารกิจท้าทาย: ยกมือและกำมือเพื่อจับฟองสบู่คำศัพท์", GAME_WIDTH / 2, boxY + 110);
+            gameCtx.fillStyle = '#67e8f9';
+            gameCtx.fillText("แล้วนำมาวางใส่ช่องด้านล่างเพื่อสแนปล็อกให้ครบประโยค", GAME_WIDTH / 2, boxY + 145);
+
+            // วงชาร์จพลังเริ่มเกมกึ่งกลางล่าง (AR Start Zone)
+            const zoneX = arStartZone.x;
+            const zoneY = arStartZone.y;
+            const zoneRadius = arStartZone.radius;
+
+            // วาดวงกลมเรืองแสงเป็นวงกลมสีเขียว-ฟ้าสว่างที่ผู้ใช้บีบจับ
+            gameCtx.strokeStyle = '#10b981'; // สีเขียวมรกตเพื่อดึงดูดสายตา
+            gameCtx.lineWidth = 4;
+            gameCtx.shadowColor = 'rgba(16, 185, 129, 0.5)';
+            gameCtx.shadowBlur = 15;
+            
+            gameCtx.beginPath();
+            gameCtx.arc(zoneX, zoneY, zoneRadius, 0, 2 * Math.PI);
+            gameCtx.stroke();
+            gameCtx.shadowBlur = 0;
+
+            // การเรนเดอร์เติมค่าอนิเมชั่น (Fill Ring Progress) เมื่อผู้เล่นทำท่ากำมือทับ Start Zone
+            if (arStartZone.fillPct > 0) {
+                gameCtx.strokeStyle = '#fbbf24'; // สีทองชาร์จพลัง
+                gameCtx.lineWidth = 6;
+                gameCtx.beginPath();
+                gameCtx.arc(zoneX, zoneY, zoneRadius, -Math.PI / 2, (-Math.PI / 2) + (Math.PI * 2 * (arStartZone.fillPct / 100)));
+                gameCtx.stroke();
+            }
+
+            gameCtx.fillStyle = '#10b981';
+            gameCtx.font = 'bold 18px "Prompt", sans-serif';
+            gameCtx.fillText("เลื่อนเป้ามาตรงนี้ แล้วกำมือไว้แน่นๆ เพื่อเริ่มต้นเกม", GAME_WIDTH / 2, zoneY - 20);
+            
+            gameCtx.fillStyle = '#94a3b8';
+            gameCtx.font = '13px "Prompt", sans-serif';
+            gameCtx.fillText("✊ กำมือช้างไว้เพื่อชาร์จเริ่มเกม  •  🖐️ แบมือเมื่อปล่อย", GAME_WIDTH / 2, zoneY + 24);
+
+            // ดึงค่าตำแหน่งตรวจจับของตัวชี้
+            let targetPointer = handPointer;
+            if (!targetPointer && Date.now() - lastHandActiveTime > 1500) {
+                targetPointer = isMouseDown ? { x: mouseX, y: mouseY, isGrabbing: isMouseDown } : null;
+            }
+
+            // จัดการประมวลการสะสมของพลังเพื่อเริ่มต้นเกม
+            if (targetPointer) {
+                const distToZone = Math.hypot(targetPointer.x - zoneX, targetPointer.y - zoneY);
+                if (distToZone < zoneRadius) {
+                    if (targetPointer.isGrabbing) {
+                        arStartZone.fillPct = Math.min(100, arStartZone.fillPct + 4.5); // สปีดการสะสมพลังงานทวีคูณ
+                        if (arStartZone.fillPct >= 100) {
+                            startGame();
+                        }
+                    } else {
+                        arStartZone.fillPct = Math.max(0, arStartZone.fillPct - 2);
+                        gameCtx.fillStyle = '#fbbf24';
+                        gameCtx.font = 'bold 15px "Prompt", sans-serif';
+                        gameCtx.fillText("✊ กำมือช้างไว้เพื่อเริ่มเกม!", GAME_WIDTH / 2, zoneY + 54);
+                    }
+                } else {
+                    arStartZone.fillPct = Math.max(0, arStartZone.fillPct - 2);
+                }
+
+                // 🟢 วาดวงกลมติดตามพิกัดมือสีเขียวตรงตำแหน่งมือ (ตามที่ผู้ใช้ร้องขอ)
+                gameCtx.save();
+                
+                // วาดวงแหวนกลมนอกตามตำแหน่งมือผู้เล่น
+                gameCtx.beginPath();
+                gameCtx.arc(targetPointer.x, targetPointer.y, 22, 0, 2 * Math.PI);
+                gameCtx.strokeStyle = '#10b981'; // สีเขียวสว่างสดใสเพื่อความชัดเจน
+                gameCtx.lineWidth = 4;
+                gameCtx.stroke();
+
+                // วาดแกนกลมใน
+                gameCtx.beginPath();
+                gameCtx.arc(targetPointer.x, targetPointer.y, targetPointer.isGrabbing ? 6 : 10, 0, 2 * Math.PI);
+                gameCtx.fillStyle = targetPointer.isGrabbing ? '#10b981' : 'rgba(16, 185, 129, 0.45)';
+                gameCtx.fill();
+
+                // ป้ายข้อความบอกวิธีกดเริ่มต้นอยู่เหนือเป้ามือสีเขียว
+                gameCtx.fillStyle = '#10b981';
+                gameCtx.font = 'bold 13px "Prompt", sans-serif';
+                gameCtx.textAlign = 'center';
+                gameCtx.fillText(
+                    targetPointer.isGrabbing ? "✊ กำมือ" : "🖐️ แบมือ", 
+                    targetPointer.x, 
+                    targetPointer.y - 34
+                );
+                
+                gameCtx.restore();
+            } else {
+                arStartZone.fillPct = Math.max(0, arStartZone.fillPct - 2);
+            }
+
+            gameCtx.restore();
+        }
+
+
+        // --- 6. เอฟเฟกต์ระเบิดเฉลิมฉลอง ---
+        function triggerSuccessBurst(x, y) {
+            const colors = ['#06b6d4', '#10b981', '#facc15', '#f43f5e', '#a855f7'];
+            for (let i = 0; i < 40; i++) {
+                particles.push({
+                    x: x,
+                    y: y,
+                    vx: (Math.random() - 0.5) * 12,
+                    vy: (Math.random() - 0.5) * 12,
+                    radius: Math.random() * 5 + 3,
+                    color: colors[Math.floor(Math.random() * colors.length)],
+                    alpha: 1.0,
+                    decay: Math.random() * 0.02 + 0.01
+                });
+            }
+        }
+
+
+        // --- 7. ระบบกติกาหนีบลากและสแนปล็อกฟองสบู่ ---
+        function processInteraction(px, py, isGrabbing) {
+            if (gameState !== 'playing') return;
+
+            if (isGrabbing) {
+                if (!heldWord) {
+                    for (let w of floatingWords) {
+                        const dist = Math.hypot(px - w.x, py - w.y);
+                        if (dist < w.radius + 15) {
+                            heldWord = w;
+                            w.held = true;
+                            releaseWordFromSlot(w);
+                            isIncorrectAlert = false;
+                            playSound('grab');
+                            break;
+                        }
+                    }
+                } else {
+                    heldWord.x = px;
+                    heldWord.y = py;
+                }
+            } else {
+                if (heldWord) {
+                    const wordToRelease = heldWord;
+                    wordToRelease.held = false;
+                    heldWord = null;
+                    playSound('release');
+
+                    let droppedInSlot = false;
+                    for (let slot of targetSlots) {
+                        const distToSlot = Math.hypot(wordToRelease.x - slot.x, wordToRelease.y - slot.y);
+                        if (distToSlot < slot.radius + 20) {
+                            
+                            // ระบบสลับฟองสบู่ (Swap)
+                            if (slot.placedWord && slot.placedWord !== wordToRelease) {
+                                const oldWord = slot.placedWord;
+                                oldWord.held = false;
+                                oldWord.x = slot.x;
+                                oldWord.y = slot.y - 120;
+                                oldWord.vx = (Math.random() - 0.5) * 3;
+                                oldWord.vy = -3;
+                            }
+
+                            slot.placedWord = wordToRelease;
+                            wordToRelease.x = slot.x;
+                            wordToRelease.y = slot.y;
+                            wordToRelease.vx = 0;
+                            wordToRelease.vy = 0;
+                            droppedInSlot = true;
+                            
+                            playSound('release');
+                            break;
+                        }
+                    }
+
+                    if (!droppedInSlot) {
+                        wordToRelease.vx = (Math.random() - 0.5) * 2.5;
+                        wordToRelease.vy = (Math.random() - 0.5) * 2.5;
+                    }
+
+                    checkSentenceStatus();
+                }
+            }
+        }
+
+        function checkSentenceStatus() {
+            const allFilled = targetSlots.every(slot => slot.placedWord !== null);
+            if (!allFilled) return;
+
+            const isAllCorrect = targetSlots.every(slot => slot.placedWord.text === slot.expectedText);
+
+            if (isAllCorrect) {
+                score += 50;
+                scoreElement.innerText = score;
+                playSound('success');
+
+                targetSlots.forEach(slot => {
+                    triggerSuccessBurst(slot.x, slot.y);
+                });
+
+                isIncorrectAlert = false;
+                gameState = 'level_complete';
+                
+                setTimeout(() => {
+                    nextLevel();
+                }, 2000);
+            } else {
+                isIncorrectAlert = true;
+                playSound('incorrect');
+            }
+        }
+
+        function nextLevel() {
+            currentSentenceIndex++;
+            if (currentSentenceIndex >= sentenceBank.length) {
+                currentSentenceIndex = 0;
+            }
+            gameState = 'playing';
+            initSentenceLevel();
+        }
+
+
+        // --- 8. ระบบตรวจจับท่าทาง กำมือ จากกล้องอัจฉริยะ ---
+        
+        function onResults(results) {
+            loadingText.style.display = 'none';
+
+            cameraCtx.save();
+            cameraCtx.clearRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+            cameraCtx.drawImage(results.image, 0, 0, GAME_WIDTH, GAME_HEIGHT);
+            cameraCtx.restore();
+
+            let handPointer = null;
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                lastHandActiveTime = Date.now();
+                handStatusText.innerText = "🟢 พร้อมใช้งานระบบ AR ตรวจจับมือ";
+                handStatusText.className = "bg-slate-950/85 text-emerald-400 px-3 py-2 rounded-xl border border-slate-800/80 backdrop-blur-md text-xs font-semibold";
+
+                const landmarks = results.multiHandLandmarks[0];
+
+                const indexTip = landmarks[8];
+                const rawX = indexTip.x * GAME_WIDTH;
+                const py = indexTip.y * GAME_HEIGHT;
+                const px = GAME_WIDTH - rawX;
+
+                // สูตรตรวจจับกำมือแบบอิสระทุกทิศทาง
+                const scale = Math.hypot(landmarks[9].x - landmarks[0].x, landmarks[9].y - landmarks[0].y);
+                
+                const d8 = Math.hypot(landmarks[8].x - landmarks[0].x, landmarks[8].y - landmarks[0].y) / scale;
+                const d12 = Math.hypot(landmarks[12].x - landmarks[0].x, landmarks[12].y - landmarks[0].y) / scale;
+                const d16 = Math.hypot(landmarks[16].x - landmarks[0].x, landmarks[16].y - landmarks[0].y) / scale;
+                const d20 = Math.hypot(landmarks[20].x - landmarks[0].x, landmarks[20].y - landmarks[0].y) / scale;
+
+                const avgFingersDist = (d8 + d12 + d16 + d20) / 4;
+                const isFistGrabbing = avgFingersDist < 1.25;
+
+                handPointer = { x: px, y: py, isGrabbing: isFistGrabbing };
+                processInteraction(px, py, isFistGrabbing);
+            } else {
+                handStatusText.innerText = "⚠️ ค้นหาผู้เล่น...";
+                handStatusText.className = "bg-slate-950/85 text-amber-400 px-3 py-2 rounded-xl border border-slate-800/80 backdrop-blur-md text-xs font-semibold";
+                
+                if (heldWord) {
+                    heldWord.held = false;
+                    heldWord.vx = (Math.random() - 0.5) * 2;
+                    heldWord.vy = (Math.random() - 0.5) * 2;
+                    heldWord = null;
+                }
+            }
+
+            updatePhysics();
+            drawGameCanvas(handPointer);
+        }
+
+        const hands = new Hands({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+        }});
+        
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.65,
+            minTrackingConfidence: 0.65
+        });
+        hands.onResults(onResults);
+
+        const camera = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({image: videoElement});
+            },
+            width: GAME_WIDTH,
+            height: GAME_HEIGHT
+        });
+
+
+        // --- 9. ระบบเมาส์หรือการใช้นิ้วสัมผัสสำรอง ---
+        
+        function getCanvasCoordinates(e) {
+            const rect = gameCanvas.getBoundingClientRect();
+            const scaleX = GAME_WIDTH / rect.width;
+            const scaleY = GAME_HEIGHT / rect.height;
+
+            if (e.touches && e.touches.length > 0) {
+                return {
+                    x: (e.touches[0].clientX - rect.left) * scaleX,
+                    y: (e.touches[0].clientY - rect.top) * scaleY
+                };
+            } else {
+                return {
+                    x: (e.clientX - rect.left) * scaleX,
+                    y: (e.clientY - rect.top) * scaleY
+                };
+            }
+        }
+
+        function handlePointerStart(e) {
+            initAudio();
+            const coords = getCanvasCoordinates(e);
+            mouseX = coords.x;
+            mouseY = coords.y;
+            isMouseDown = true;
+            processInteraction(mouseX, mouseY, true);
+        }
+
+        function handlePointerMove(e) {
+            const coords = getCanvasCoordinates(e);
+            mouseX = coords.x;
+            mouseY = coords.y;
+            if (isMouseDown) {
+                processInteraction(mouseX, mouseY, true);
+            }
+        }
+
+        function handlePointerEnd() {
+            isMouseDown = false;
+            processInteraction(mouseX, mouseY, false);
+        }
+
+        gameCanvas.addEventListener('mousedown', handlePointerStart);
+        gameCanvas.addEventListener('mousemove', handlePointerMove);
+        window.addEventListener('mouseup', handlePointerEnd);
+
+        gameCanvas.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            handlePointerStart(e);
+        });
+        gameCanvas.addEventListener('touchmove', (e) => {
+            e.preventDefault();
+            handlePointerMove(e);
+        });
+        gameCanvas.addEventListener('touchend', (e) => {
+            e.preventDefault();
+            handlePointerEnd();
+        });
+
+
+        // --- 10. ระบบควบคุมการเล่นเกมหลัก ---
+        
+        function startGame() {
+            initAudio();
+            gameState = 'playing';
+            score = 0;
+            timeLeft = 180; // จำกัดเวลาที่ 180 วินาที (3 นาที)
+            scoreElement.innerText = score;
+            currentSentenceIndex = 0;
+            
+            initSentenceLevel();
+            repositionElements();
+
+            if (timerInterval) clearInterval(timerInterval);
+            timerInterval = setInterval(() => {
+                timeLeft--;
+                
+                const minutes = Math.floor(timeLeft / 60);
+                const seconds = timeLeft % 60;
+                timerElement.innerText = `${minutes}:${seconds < 10 ? '0' : ''}${seconds}`;
+
+                if (timeLeft <= 0) {
+                    endGame();
+                }
+            }, 1000);
+        }
+
+        function endGame() {
+            gameState = 'gameover';
+            clearInterval(timerInterval);
+            playSound('incorrect');
+
+            const savedHighScore = localStorage.getItem('ar_thai_highscore') || 0;
+            if (score > savedHighScore) {
+                localStorage.setItem('ar_thai_highscore', score);
+                document.getElementById('high-score-value').innerText = score;
+            } else {
+                document.getElementById('high-score-value').innerText = savedHighScore;
+            }
+
+            document.getElementById('final-score').innerText = score;
+            document.getElementById('game-over-modal').classList.remove('hidden');
+        }
+
+        document.getElementById('btn-restart').addEventListener('click', () => {
+            document.getElementById('game-over-modal').classList.add('hidden');
+            arStartZone.fillPct = 0;
+            gameState = 'start';
+            repositionElements();
+        });
+
+        // ดึงความพร้อมใช้งานแคนวาสเมื่อโหลดจอสำเร็จ
+        window.onload = function() {
+            resizeCanvas();
+            camera.start().catch(err => {
+                loadingText.innerHTML = `
+                    <div class="text-yellow-400 text-3xl mb-3">⚠️ ไม่พบเว็บแคมเชื่อมโยง</div>
+                    <p class="text-sm">ไม่ต้องกังวล! คุณยังสามารถควบคุมด้วยเมาส์ หรือสัมผัสหน้าจอเพื่อลากฟองสบู่เรียงประโยคได้ตามปกติ</p>
+                    <button onclick="document.getElementById('loading').style.display='none';" class="mt-4 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold px-6 py-2 rounded-full text-sm transition-all shadow-lg">เล่นแบบสัมผัสหน้าจอ / เมาส์</button>
+                `;
+                setInterval(() => {
+                    updatePhysics();
+                    drawGameCanvas(null);
+                }, 1000 / 30);
+            });
+        };
+
+    </script>
+</body>
+</html>
